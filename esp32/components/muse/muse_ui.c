@@ -1179,6 +1179,13 @@ static void muse_image_init(void)
     lv_image_decoder_set_close_cb(dec, muse_dec_close);
     dec->name = "muse";
 
+#if CONFIG_MUSE_BOARD_AI_PASSPORT
+    /* No per-cell redraw tables (9 KB) on the AI Passport: without PSRAM a
+     * voice note's upload needs that heap ("CAN'T KEEP UP"), and a full
+     * redraw per frame would take the C3's one core. Muse is drawn once and
+     * stays on its first frame (invalidate_muse). */
+    return;
+#endif
     s_cells = heap_caps_malloc(MUSE_PX_W * MUSE_PX_H * sizeof(uint16_t), MUSE_BIG_CAPS);
     bool direct = muse_pixel_cell_rgb565 && s_canvas_px >= MUSE_PX_W;
     if (!direct) {
@@ -1212,6 +1219,15 @@ static int32_t rect_cells(const lv_area_t *r)
 
 static void invalidate_muse(void)
 {
+#if CONFIG_MUSE_BOARD_AI_PASSPORT
+    /* AI Passport: drawn once, then still (see muse_image_init). */
+    static bool drawn;
+    if (!drawn) {
+        drawn = true;
+        lv_obj_invalidate(s_canvas);
+    }
+    return;
+#endif
     int size = (int)s_muse_src.header.w;
     bool direct = muse_pixel_cell_rgb565 && size >= MUSE_PX_W;
     if (!s_cells || size < MUSE_PX_W || (!direct && !s_cell_row)) {
