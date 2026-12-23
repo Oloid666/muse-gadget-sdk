@@ -1220,9 +1220,19 @@ static int32_t rect_cells(const lv_area_t *r)
 static void invalidate_muse(void)
 {
 #if CONFIG_MUSE_BOARD_AI_PASSPORT
-    /* AI Passport: drawn once, then still (see muse_image_init). */
+    /* AI Passport: drawn once, then still (see muse_image_init), once there is
+     * a frame. The default avatar draws it on the first call it gets the RAM
+     * for (avatar/muse_pixel.c); until then its palette, and so every cell, is
+     * 0. A renderer without the cell accessor draws on every call. */
     static bool drawn;
-    if (!drawn) {
+    if (drawn) {
+        return;
+    }
+    bool frame = !muse_pixel_cell_rgb565;
+    for (int i = 0; !frame && i < MUSE_PX_W * MUSE_PX_H; i++) {
+        frame = muse_pixel_cell_rgb565(i % MUSE_PX_W, i / MUSE_PX_W) != 0;
+    }
+    if (frame) {
         drawn = true;
         lv_obj_invalidate(s_canvas);
     }
