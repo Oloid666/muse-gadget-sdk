@@ -1,6 +1,5 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-#include "sdkconfig.h"
 #include "muse_pixel.h"
 #include "muse_speaking.h"
 
@@ -105,7 +104,9 @@ static uint16_t s_pal_dim[C_COUNT];
 
 /* The AI Passport (ESP32-C3, no PSRAM) shows Muse still (muse_ui.c): one frame
  * is drawn, and the buffers only drawing needs (the mask and the tables, 7 KB)
- * go back to the heap, which a long reply's 8 KB TLS record needs. */
+ * go back to the heap, which a long reply's 8 KB TLS record needs. The board
+ * comes from muse_pixel.h (muse_state.h's sdkconfig.h): the host tools build
+ * this file without one, and draw every frame. */
 #if CONFIG_MUSE_BOARD_AI_PASSPORT
 #define STILL_ONCE 1
 #else
