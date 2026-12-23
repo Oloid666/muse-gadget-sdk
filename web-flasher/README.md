@@ -160,6 +160,14 @@ and says to unplug the gadget and use Check version and Send token. These limits
 cover stopping the read and closing the port, not the read back and token send
 that follow.
 
+## Checking the write
+
+After writing, the installer asks the ESP loader to checksum each region
+before reporting completion. The manifest includes the length and MD5
+checksum supported by the loader. This detects accidental transfer and flash
+errors. It does not authenticate the publisher. A missing response or a
+mismatch stops the install without repeating the write.
+
 ## Device settings
 
 The Device settings card reads a gadget's settings over its USB console and
