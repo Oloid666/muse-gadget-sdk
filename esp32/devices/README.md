@@ -428,17 +428,19 @@ pairing data; back up the device before switching.
 
 The SenseCAP Watcher's wheel opens the latest reply on its first turn; further
 turns move backward or forward through the reply's pages. The page counter
-shows the current position. A short click sleeps or wakes the screen, and
-holding the wheel for 300 ms starts push-to-talk. A pairing confirmation still
-uses a normal click. Reviewing uses the larger text layout and holds the
-selected page while automatic reply playback finishes. The latest reply stays
+shows the current position. A short click sleeps or wakes the screen (in a
+live call it hangs up), and holding the wheel for 300 ms starts push-to-talk.
+A pairing confirmation still uses a normal click. Reviewing uses the larger
+text layout and holds the selected page while automatic reply playback
+finishes. The latest reply stays
 in RAM until the next turn's reply replaces it or the board restarts; up to
 32 KB of reply text is retained. Automatic captions still show the first 1 KB
 of each message, as on other boards. Sleeping closes the review. With Muse's
 own voice session turned off (`CONFIG_MUSE_VOICE_SESSION`), replies come over Home
 Link's session and review keeps the first 1 KB of each. With live calls
-(`CONFIG_MUSE_REALTIME_VOICE`), letting go within 300 ms of push-to-talk
-starting starts a call, as a tap does on other boards.
+(`CONFIG_MUSE_REALTIME_VOICE`, `MUSE_AEC=1`), letting go within 250 ms of
+push-to-talk starting starts a call, as a tap does on other boards; holding
+on records a voice note, and a 300 ms hold during the call hangs up.
 
 The SenseCAP Watcher keeps its factory data (the identity SenseCraft uses) in
 an `nvsfactory` partition at `0x9000`, where Muse puts its partition table and
