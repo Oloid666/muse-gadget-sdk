@@ -163,9 +163,9 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // but the tunnel stream (multiplexed on this session) carries ~8 KB IP-packet
 // batches, so scratch must fit a full batch plus ServiceFrame/envelope overhead.
 // Chat subscriptions deliver 16 KB body chunks plus framing, even on boards
-// without PSRAM. Reserve enough inbound space for those frames. The ESP32-C3
-// AI Passport and AtomS3 take 12 KB: larger buffers leave too little RAM for
-// the session to stay up beside Wi-Fi and the UI.
+// without PSRAM. Reserve enough inbound space for those frames. The AtomS3
+// takes 12 KB: larger buffers leave too little RAM for the session to stay up
+// beside Wi-Fi and the UI.
 // With PSRAM and extra daemon requests, use the protocol's largest frame, as
 // Muse's chat session does, so display.draw_file can take large replies in few
 // frames. Control and tunnel traffic alone need only 12 KB: the two buffers save
