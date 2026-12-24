@@ -245,29 +245,42 @@ def _owned(directory: Path) -> bool:
 
 
 @contextlib.contextmanager
-def owner_lock(directory: Path | None = None):
-    """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other."""
+def owner_lock(directory: Path | None = None, blocking: bool = True, shared: bool = False):
+    """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other.
+    Without ``blocking``, a lock held elsewhere raises BlockingIOError. ``shared`` is a reader's: the existing
+    lock file, opened read-only (a read-only state directory allows it), locked against those changes only;
+    with no lock file, nothing has changed the pairing under one, and nothing is locked. Yields the descriptor
+    that holds the lock (None: nothing locked), open until the block ends."""
     directory = directory or state_dir()
-    _make_dir(directory)
-    fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    if shared:
+        try:
+            fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDONLY)
+        except FileNotFoundError:
+            yield None
+            return
+        mode = fcntl.LOCK_SH
+    else:
+        _make_dir(directory)
+        fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        mode = fcntl.LOCK_EX
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
+        yield fd
     finally:
         os.close(fd)   # and with it the lock
 
 
-def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) -> bool:
+def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, blocking: bool = True) -> bool:
     """Unpair: remove everything in the state directory but KEEP_FILES, the pairing and whatever else the owner left.
 
     `pairing`: only the owner of that one; paired again meanwhile, the new owner's state stays (False). The pairing
     goes last: cut short, the device is still paired, so the next unpair (the user's, or the Muse's when the device
     connects) finishes it. A directory this package didn't make (a MUSEGADGET_STATE_DIR pointed at another) gives up
-    only the pairing."""
+    only the pairing. Without ``blocking``, a lock held elsewhere raises BlockingIOError."""
     directory = directory or state_dir()
     if not directory.is_dir():
         return True
-    with owner_lock(directory):
+    with owner_lock(directory, blocking=blocking):
         if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
             return False
         if _owned(directory):
