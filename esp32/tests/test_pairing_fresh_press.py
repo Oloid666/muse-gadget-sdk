@@ -101,6 +101,7 @@ static struct {
     bool keyboard, touch;
     const char *talk_button;
     unsigned (*poll_buttons)(void);
+    void (*keys_stale)(void);   /* a called-off low-battery power-off's (keys_of_unknown_age): none here */
     bool pairing_on_screen, app_touch_exit;
 } board = {
     .mic_init = fake_mic, .talk_button = "boot" }, *muse_board = &board;
@@ -4711,7 +4712,7 @@ class PairingFreshPress(unittest.TestCase):
         code += S175_FAKES + "\n".join(re.findall(r"^#define (?:REG_INTSTS2|PKEY_\w+)\b.*", pmu, re.M)) + "\n"
         code += re.sub(r"\b(rd|wr|s_dev)\b", lambda m: {"rd": "pmu_rd", "wr": "pmu_wr", "s_dev": "pmu_dev"}[m[1]],
                        block(pmu, "/* The pairing prompt's showing read before the last key read that left nothing",
-                             "\nesp_err_t muse_pmu_read_power("))
+                             "\nesp_err_t muse_pmu_poll_key_witnessed("))
         code += "\n#define PMU_KEY_EVERY 2\n" + re.sub(
             r"\b(s_boot|poll_buttons)\b", lambda m: {"s_boot": "s175_boot", "poll_buttons": "s175_poll"}[m[1]],
             block(s175, "#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175\nstatic unsigned poll_buttons(void)", "\n#else")

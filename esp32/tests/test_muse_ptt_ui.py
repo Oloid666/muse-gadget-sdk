@@ -742,6 +742,21 @@ int main(void)
     def test_toggled_note_blocks_menu_and_sleep(self):
         self.run_case('input', 23, board=3, realtime=0)
 
+    def test_a_toggled_note_ends_when_a_shutdown_begins(self):
+        # Its stop is asked before the shutdown's waits (a stop press made then may be drained unread), and it is no
+        # press: none is posted for it.
+        self.run_case('input', 66, board=3, realtime=0)
+
+    def test_a_power_off_called_off_stops_only_the_toggled_note_it_found(self):
+        # Through the voice task and the input task's shut_down(), USB calling the power-off off after its goodbye:
+        # the note recording ends at the power-off (320; 325 in its first 500 ms, nothing sent); a stop press in the
+        # same input poll (321; 327 in the first 500 ms), in the 120 ms tail (322, 324 with Muse slow to take the
+        # note) or a note at its 15 s cap (323) leave nothing behind: the reply plays whole and no other note opens
+        # the mic; the person's next note records to its own stop (326).
+        for scenario in (320, 321, 322, 323, 324, 325, 326, 327):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=3, realtime=0)
+
     def test_blue_shutdown_hold_and_remote_end_cancel_capture_tail(self):
         for scenario in (24, 25, 26, 27):
             self.run_case('voice', scenario)
@@ -939,6 +954,24 @@ int main(void)
             self.run_case('input', scenario)
         for scenario in (11, 12):
             self.run_case('input', scenario, board=0)
+
+    def test_low_battery_power_off_goes_on_only_while_still_low(self):
+        self.run_case('input', 60)
+
+    def test_usb_keeps_the_screen_on_where_the_board_asks(self):
+        self.run_case('input', 61)
+
+    def test_a_persons_power_off_ends_a_pending_low_battery_run(self):
+        self.run_case('input', 62)
+
+    def test_a_held_talk_press_ends_before_a_shutdown_waits(self):
+        self.run_case('input', 63)
+
+    def test_a_screen_press_queued_during_a_called_off_shutdown_starts_nothing(self):
+        self.run_case('input', 64)
+
+    def test_a_key_press_an_arming_read_during_a_called_off_shutdown_starts_nothing(self):
+        self.run_case('input', 65)
 
     def test_talk_quick_tap_wake_menu_pairing_and_lock(self):
         # Locked by the passcode, a talk press opens the keypad and is dropped.
