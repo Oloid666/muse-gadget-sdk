@@ -217,6 +217,39 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn("if (wake_triggered && !wake_word_turn_wanted()) break;", record)
         self.assertIn("CONFIG_MUSE_WAKEWORD_END_SILENCE_MS", record)
 
+    def test_a_wake_asks_for_a_call_only_when_built_to(self):
+        # Muse speaks its replies in a call, not to a voice note. The wake word starts a call only when the build
+        # asks for it (a false wake then streams the mic until the call ends, where a note needs speech first).
+        kconfig = read("components", "muse_wakeword", "Kconfig")
+        block = kconfig[kconfig.index("config MUSE_WAKEWORD_STARTS_CALL") :]
+        block = block[: block.index("help")]
+        self.assertIn("depends on MUSE_ENABLED && MUSE_REALTIME_VOICE", block)
+        self.assertIn("default n", block)
+        glue = code(read("components", "muse", "muse_wakeword_glue.c"))
+        tick = c_function(glue, "static void tick(const muse_wakeword_input_t *in)")
+        guarded = tick[tick.index("#if CONFIG_MUSE_WAKEWORD_STARTS_CALL") : tick.index("#endif")]
+        # The wake's own ask, with the generation it was heard in; nothing is captured for the call, and nothing
+        # falls back to the note (a locked gadget starts neither): the block always returns.
+        self.assertIn("muse_input_call_wake(s_listen_gen)", guarded)
+        self.assertIn("muse_wakeword_core_abort(&s_core);", guarded)
+        self.assertTrue(guarded.rstrip().endswith("return;"), guarded)
+        # What it does is test_muse_wakeword's WakeWordCallGlue and test_muse_ptt_ui's 350-356.
+        # Only the calls overlay turns it on, never a board overlay or the defaults.
+        enabling = sorted(p.name for p in (ROOT / "devices").glob("sdkconfig.*")
+                          if re.search(r"(?m)^CONFIG_MUSE_WAKEWORD_STARTS_CALL=y$", p.read_text()))
+        self.assertEqual(enabling, ["sdkconfig.muse-realtime-voice"])
+        for defaults in ROOT.glob("sdkconfig.defaults*"):
+            self.assertNotIn("CONFIG_MUSE_WAKEWORD_STARTS_CALL", defaults.read_text())
+        self.assertRegex(read("devices", "sdkconfig.muse-realtime-voice"), r"(?m)^CONFIG_MUSE_REALTIME_VOICE=y$")
+        # board.sh: MUSE_CALLS=1, after the wake word's overlays, Wi-Fi profiles only.
+        script = read("tools", "muse", "board.sh")
+        calls = script[script.index('if [ -n "${MUSE_CALLS:-}" ]; then') :]
+        calls = calls[: calls.index("\nfi\n")]
+        self.assertIn("devices/sdkconfig.muse-realtime-voice", calls)
+        self.assertIn('[ -z "${gadget:-}" ] && [ -z "${extra:-}" ]', calls)
+        self.assertLess(script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'),
+                        script.index('if [ -n "${MUSE_CALLS:-}" ]; then'))
+
     def test_watcher_keeps_link_above_the_dma_floor_with_the_wake_word(self):
         # With the runner's internal RAM a connected session left 14.8 KB of DMA RAM on the Watcher, under the
         # 16 KB Link waits for before link.register (noise_tunnel_internal.h), so it never registered. The cure is
