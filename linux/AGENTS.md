@@ -162,7 +162,11 @@ Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
 token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
 token, the run record's file, and the pairing lock; a crash report waiting in
 it, or the record a stopped service left, goes with the owner), so a file
-added later goes with the owner too; the pairing goes last. There's no Wi-Fi
+added later goes with the owner too; the pairing goes last. Until it is gone,
+a pairing the Muse removed or revoked keeps a mark (`config.REJECTED_FILE`,
+its hash, only in a state directory this package owns, removed after the
+pairing): `config.pairing_state()` reads it as removed, so neither the service
+nor the CLI uses it. There's no Wi-Fi
 to forget: the client never stores the network the app sends
 (`tests/test_ble_setup.py`).
 A running service follows the saved pairing (`config.pairing_owner()`): once
@@ -205,7 +209,7 @@ two in a row end the pairing. So:
   the old access token is refused.
 - A 401 for a refresh token the journal names (a rotation of it was cut
   short) unpairs as any refusal does, but leaves a note of it, the device's
-  id alone (`.pairing.held`, `config.hold_pairing()`; a note that can't be
+  id alone (`.pairing.held`, `config.reject(hold=True)`; a note that can't be
   written doesn't stop the unpair), and `musegadget info` says to set up
   again. Any other 401 is a revocation, as
   before. A new pairing or an unpair removes the record.
@@ -313,7 +317,19 @@ never has a command's parameters, output or error message.
   machine stayed up, the next run sends one `link.error_report` once it has
   registered (`../protocols/ERROR_REPORT.md`). It names the exception's type
   and where it was raised, never its message. `MUSEGADGET_ERROR_REPORT=0` in
-  the service's environment turns it off.
+  the service's environment turns it off. The run record waits at most
+  `error_report.RECORD_LOCK_WAIT_S` (2 s) for the pairing's lock, so a
+  cleanup stalled on a hung mount never holds up the service's start or stop.
+  Past it, the record is neither read nor saved: read without the lock, a new
+  pairing could sweep it between the read and the save, and the last owner's
+  report would come back for the new owner. What the run couldn't do waits for
+  its next transaction that gets the lock: a start leaves the record as the
+  last run left it, for the run's next session (`pending_message()`, which
+  never waits) or the next start to report, and a report sent goes then and is
+  not sent again meanwhile. A stop or crash that can't get the lock leaves the
+  record as it is: the next start reports a run that had taken the record up as
+  an unclean exit (a crash's detail is lost), and a report sent but still saved
+  goes once more.
 - Register as `platform: "linux"` and `device_family: "gadget"`, with
   `model_id` and `metadata.model_name` from the `DeviceDescription`
   (`../protocols/DEVICE.md`). Every device built with this SDK registers
@@ -586,7 +602,8 @@ run_command=...)` is one encrypted session with a Muse VM.
   Muse sent starts; when it returns false the send raises `ConnectionError`
   and nothing goes, and the command doesn't run. `Service` and `voice-call`
   pass `config.pairing_is()` for the pairing they started with, so nothing
-  reaches the Muse of a pairing that was removed or replaced, and none of its
+  reaches the Muse of a pairing that was removed or replaced, or that the Muse
+  removed (its mark, read through `config.pairing_state()`), and none of its
   commands runs, not even one that was waiting for the lock, a slot or a
   worker. `owned()` asks it; what sends outside the session (a video call's
   media) asks that before each send.
