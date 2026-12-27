@@ -292,7 +292,8 @@ int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const c
 // Queues body bytes (copied). Waits up to wait_ms for room; false if none.
 bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
                          bool end_body, int wait_ms);
-// Cancels the request. Until the session task gets to the cancel, the callback
+// Cancels the request: one still queued never goes out, and its callback isn't
+// called. Otherwise, until the session task gets to the cancel, the callback
 // may still run, even with -1 if the session ends, so ctx must stay valid.
 void noise_ctrl_req_cancel(int64_t id);
 // The daemon may send a reply body in one frame, and a frame larger than this

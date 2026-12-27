@@ -1245,6 +1245,35 @@ static void test_extra() {
         CHECK(b.calls == 1 && b.status == NOISE_CTRL_REQ_NO_SESSION && b.end);
         CHECK(!s_req_wait_since && s_req_wait_opens == 0 && !uxQueueMessagesWaiting(s_req_q));
     }
+    // One cancelled while it waits leaves the queue with no callback: its place among the three is free at once, and
+    // the 10 s count from the oldest that still waits. The last one cancelled leaves nothing to ask a session for.
+    {
+        write(state_frame(mg_session_state_closed, 9));
+        CHECK(!link.active);
+        req_log c[4];
+        int64_t id[4];
+        for (int i = 0; i < 3; i++) {
+            id[i] = noise_ctrl_req_open("GET", "/fs/raw/workspace/c.jpg", nullptr, true, on_req, &c[i]);
+            CHECK(id[i]);
+            s_now += 1000 * 1000;
+        }
+        noise_ctrl_req_cancel(id[0]);
+        CHECK(s_req_wait_opens == 2 && uxQueueMessagesWaiting(s_req_q) == 2);
+        id[3] = noise_ctrl_req_open("GET", "/fs/raw/workspace/c.jpg", nullptr, true, on_req, &c[3]);
+        CHECK(id[3] && s_req_wait_opens == 3);
+        s_now += 7000 * 1000;   // the cancelled one's 10 s
+        settle();
+        CHECK(c[1].calls == 0);
+        s_now += 1000 * 1000;
+        settle();
+        CHECK(c[1].calls == 1 && c[1].status == NOISE_CTRL_REQ_NO_SESSION && c[2].calls == 0);
+        noise_ctrl_req_cancel(id[2]);
+        noise_ctrl_req_cancel(id[3]);
+        CHECK(!s_req_wait_since && s_req_wait_opens == 0 && !uxQueueMessagesWaiting(s_req_q) && !req_unbound_queued());
+        s_now += 10000 * 1000;
+        settle();
+        CHECK(c[0].calls == 0 && c[2].calls == 0 && c[3].calls == 0);
+    }
     // ...and one that waits 10 s for a session that never opens fails cleanly
     // with NOISE_CTRL_REQ_NO_SESSION (the picture test then says "isn't
     // connected yet"); a fourth waiting at once is refused; nothing of them

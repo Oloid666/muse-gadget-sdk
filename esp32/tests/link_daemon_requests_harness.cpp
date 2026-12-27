@@ -288,6 +288,50 @@ int main() {
         assert(s_req_queued_bytes == 0);
     }
 
+    // While sends wait for memory, a request cancelled before it went out leaves the queue at once: a run of timeouts
+    // doesn't fill it, no callback comes, and nothing of it goes out once there's memory again.
+    {
+        fresh();
+        s_headroom = false;
+        for (int i = 0; i < 2 * REQ_QUEUE_LEN; i++) {
+            int64_t id = noise_ctrl_req_open("POST", "/gone", nullptr, false, on_event, &a);
+            assert(id && noise_ctrl_req_send(id, "gone", 4, true, 0));
+            noise_ctrl_req_cancel(id);
+            assert(uxQueueMessagesWaiting(s_req_q) == 0 && s_req_queued_bytes == 0);
+        }
+        // Out of a full queue too, the others left in their order.
+        int64_t first = noise_ctrl_req_open("POST", "/first", nullptr, false, on_event, &a);
+        int64_t gone = noise_ctrl_req_open("GET", "/gone", nullptr, true, on_event, &b);
+        for (const char *part : {"part1", "part2", "part3", "part4"})
+            assert(noise_ctrl_req_send(first, part, 5, !strcmp(part, "part4"), 0));
+        assert(uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN);
+        int64_t t0 = s_now;
+        noise_ctrl_req_cancel(gone);
+        assert(s_now == t0 && uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN - 1);
+        s_headroom = true;
+        pump_all();
+        assert(s_wire.find("/gone") == std::string::npos && !req_find(gone) && s_events.empty());
+        assert(s_sent.size() == 5 && s_sent[0].stream == first && s_sent[0].kind == ServiceFrameKind::Request);
+        size_t at = 0;
+        for (const char *part : {"part1", "part2", "part3", "part4"}) {
+            at = s_wire.find(part, at);
+            assert(at != std::string::npos);
+        }
+        // Open on its stream with body still queued: the body goes, and the cancel resets it though the queue was full.
+        int64_t big = noise_ctrl_req_open("POST", "/big", nullptr, false, on_event, &b);
+        pump_all();
+        s_sent.clear();
+        s_headroom = false;
+        while (uxQueueMessagesWaiting(s_req_q) < REQ_QUEUE_LEN) assert(noise_ctrl_req_send(big, "x", 1, false, 0));
+        noise_ctrl_req_cancel(big);
+        assert(uxQueueMessagesWaiting(s_req_q) == 1 && s_req_queued_bytes == 0);
+        s_headroom = true;
+        pump_all();
+        assert(s_sent.size() == 1 && s_sent[0].stream == big && s_sent[0].kind == ServiceFrameKind::Reset);
+        assert(!req_find(big) && s_events.empty());
+        respond(first, 200, "", true);
+    }
+
     // GET /chat/history: one request, the head and a later chunk, then done.
     fresh();
     int64_t h = noise_ctrl_req_open("GET", "/chat/history?limit=20", nullptr, true, on_event, &a);

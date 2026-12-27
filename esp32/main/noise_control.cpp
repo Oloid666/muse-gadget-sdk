@@ -5866,8 +5866,52 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
     return true;
 }
 
+// Takes what a cancelled request still has in the queue out of it: while sends wait for memory, a Cancel queued behind
+// them left its request holding slots, so a few timeouts filled the queue, and with it full the Cancel was lost and
+// the request went out anyway. True if there's nothing to cancel on the wire: its Open was still queued (or the lock
+// never came free).
+static bool req_unqueue(int64_t id) {
+    if (xSemaphoreTake(s_req_put_lock, pdMS_TO_TICKS(100)) != pdTRUE) return true;
+    bool unsent = false;
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    bool waited = false, owed = false;
+    int64_t oldest = 0;   // the unbound Opens that stay
+#endif
+    // One turn of the queue: what stays goes back in its order (every other put waits for the lock, so it fits).
+    for (size_t n = uxQueueMessagesWaiting(s_req_q); n; n--) {
+        req_op op;
+        if (xQueueReceive(s_req_q, &op, 0) != pdTRUE) break;
+        bool open = op.kind == req_op_kind::Open;
+        if (op.id == id) {
+            s_req_queued_bytes -= (int32_t)op.len;
+            if (open && op.bound) s_req_bound_queued--;
+            unsent = unsent || open;
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+            waited = waited || (open && !op.bound);
+#endif
+            free(op.data);
+            continue;
+        }
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+        if (!op.bound) owed = true;
+        if (open && !op.bound && (!oldest || op.opened_us < oldest)) oldest = op.opened_us;
+#endif
+        xQueueSend(s_req_q, &op, 0);
+    }
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    // It no longer waits for the BLE session: its place is free, and the 10 s count from the oldest that still does.
+    if (waited && s_req_wait_since.load()) {
+        if (s_req_wait_opens.load() > 0) s_req_wait_opens--;
+        if (oldest || !owed) s_req_wait_since = oldest;
+    }
+#endif
+    xSemaphoreGive(s_req_put_lock);
+    return unsent;
+}
+
 extern "C" void noise_ctrl_req_cancel(int64_t id) {
     if (!s_req_q || id < REQ_STREAM_BASE) return;
+    if (req_unqueue(id)) return;
     req_op op = {req_op_kind::Cancel, false, id, nullptr, 0, nullptr, nullptr, 0, false, nullptr, false, false, 0};
     req_put(op, pdMS_TO_TICKS(100));
 }
