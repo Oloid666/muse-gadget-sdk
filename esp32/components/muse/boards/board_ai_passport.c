@@ -72,7 +72,15 @@ static const char *TAG = "board";
 #define I2C_SCL GPIO_NUM_7
 #define CW2017_ADDR 0x63
 #define CW_REG_VCELL 0x02          /* 14 bits, 312.5 uV each */
-#define CW_REG_SOC 0x04            /* whole percent; over 100 while it first computes */
+#define CW_REG_SOC 0x04            /* whole percent; over 100 while it first computes, or for good without a cell profile */
+#define CW_REG_CONFIG 0x08         /* the high nibble: 0xF0 asleep, 0x30 restarting, 0x00 running */
+#define CW_CONFIG_MODE 0xF0
+#define CW_CONFIG_RESTART 0x30
+#define CW_CONFIG_RUN 0x00
+#define CW_REG_FLAGS 0x0B          /* bit 7: a cell profile was written */
+#define CW_REPORT_READINGS 5       /* its state is logged at the first voltage, or after this many without one */
+#define CW_MIN_MV 2500             /* a cell under this couldn't run the board: not measured yet */
+#define CW_EMPTY_MV 3600           /* a cell over this isn't empty: 0 % there is a gauge that hasn't worked it out */
 
 #define I2S_MCLK GPIO_NUM_6
 #define I2S_BCLK GPIO_NUM_5
@@ -158,6 +166,8 @@ static btn_key_t read_key(void)
     return key_at(button_mv());
 }
 
+static void gauge_wake(void);
+
 static esp_err_t init(void)
 {
     /* power_off() holds the backlight low through deep sleep; let it go. */
@@ -182,6 +192,8 @@ static esp_err_t init(void)
         i2c_master_bus_add_device(s_i2c, &gauge_cfg, &s_gauge) != ESP_OK) {
         ESP_LOGW(TAG, "no CW2017: battery unavailable");
         s_gauge = NULL;
+    } else {
+        gauge_wake();
     }
 
     /* One ADC1 unit for the ladder; nothing else here uses ADC1. */
@@ -480,8 +492,56 @@ static esp_err_t gauge_read(uint8_t reg, uint8_t *buf, size_t n)
     return i2c_master_transmit_receive(s_gauge, &reg, 1, buf, n, 100);
 }
 
-/* The CW2017 keeps the cell profile the stock firmware wrote; only read it. No
- * USB or charger status reaches the ESP32. */
+static esp_err_t gauge_config(uint8_t mode)
+{
+    const uint8_t v[2] = { CW_REG_CONFIG, mode };
+    return i2c_master_transmit(s_gauge, v, sizeof(v), 100);
+}
+
+static uint8_t s_gauge_was = 0xFF;   /* CONFIG at boot; 0xFF: not read */
+
+/* The CW2017 powers up asleep, and the stock firmware puts it to sleep before deep sleep. Asleep it answers, but
+ * reads 0 mV and 0 %. A running one is left alone: a restart starts its estimate over. */
+static void gauge_wake(void)
+{
+    for (int i = 0; i < 2; i++) {
+        uint8_t was;
+        if (gauge_read(CW_REG_CONFIG, &was, 1) == ESP_OK) {
+            if (s_gauge_was == 0xFF) {
+                s_gauge_was = was;
+            }
+            if ((was & CW_CONFIG_MODE) == CW_CONFIG_RUN) {
+                return;
+            }
+            if (gauge_config(CW_CONFIG_RESTART) == ESP_OK) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+                if (gauge_config(CW_CONFIG_RUN) == ESP_OK) {
+                    return;
+                }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    ESP_LOGW(TAG, "CW2017 not started: no battery level");
+}
+
+/* Once a boot: whether it was asleep, and what it reads now. */
+static void gauge_report(int mv, int soc)
+{
+    static int readings;
+    if (readings >= CW_REPORT_READINGS || (++readings < CW_REPORT_READINGS && mv < CW_MIN_MV)) {
+        return;
+    }
+    readings = CW_REPORT_READINGS;
+    uint8_t now = 0xFF, flags = 0;
+    (void)gauge_read(CW_REG_CONFIG, &now, 1);
+    (void)gauge_read(CW_REG_FLAGS, &flags, 1);
+    ESP_LOGI(TAG, "CW2017 config 0x%02x at boot, 0x%02x now: %d mV, %d%%, cell profile %s", s_gauge_was, now, mv, soc,
+             flags & 0x80 ? "written" : "not written");
+}
+
+/* The CW2017 keeps the cell profile the stock firmware wrote; it's never written
+ * here. No USB or charger status reaches the ESP32. */
 static esp_err_t read_power(muse_power_t *out)
 {
     ESP_RETURN_ON_FALSE(s_gauge, ESP_ERR_NOT_FOUND, TAG, "no fuel gauge");
@@ -491,7 +551,10 @@ static esp_err_t read_power(muse_power_t *out)
     out->usb = false;
     out->charging = false;
     out->battery_mv = (int)((((v[0] & 0x3F) << 8 | v[1]) * 3125UL) / 10000);
-    out->battery_pct = soc > 100 ? -1 : soc;
+    /* No voltage yet, or 0 % at a voltage that says otherwise: no reading, not an empty battery. */
+    out->battery_pct = soc > 100 || out->battery_mv < CW_MIN_MV || (!soc && out->battery_mv > CW_EMPTY_MV) ? -1 : soc;
+    out->battery_pct_unknown = out->battery_pct < 0;
+    gauge_report(out->battery_mv, soc);
     return ESP_OK;
 }
 
