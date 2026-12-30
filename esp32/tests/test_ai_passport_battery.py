@@ -20,9 +20,13 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "components/muse/boards/board_ai_passport.c"
@@ -48,7 +52,7 @@ FAKE = r"""
 static const char *TAG = "board";
 static char said[160];
 static uint8_t flags;
-static int logs, warned, now_ms, writes, fails, fails_after = -1, zero_until;
+static int logs, warned, now_ms, writes, fails, fails_after = -1, write_fails_after = -1, zero_until;
 static uint8_t config, soc, order[16];
 static int mv, restarted_ms = -1;
 static int token;
@@ -60,6 +64,7 @@ static esp_err_t i2c_master_transmit(void *dev, const uint8_t *b, size_t n, int 
 {
     assert(dev == &token && n == 2 && timeout == 100);
     if (fails) { fails--; return ESP_FAIL; }
+    if (write_fails_after >= 0 && !write_fails_after--) return ESP_FAIL;   /* one write, after that many */
     assert(b[0] == 0x08);   /* CONFIG, and nothing else: never the profile (0x10...) or its flag (0x0B) */
     order[writes++] = b[1];
     if (b[1] == 0x30) restarted_ms = now_ms;
@@ -90,7 +95,7 @@ static void gauge(uint8_t c, int v, uint8_t pct)
 {
     config = c; mv = v; soc = pct; flags = 0x80;
     s_profile = -1; s_volts = s_volts_pct = 0;
-    writes = warned = fails = now_ms = zero_until = 0; restarted_ms = -1;
+    writes = warned = fails = now_ms = zero_until = 0; restarted_ms = fails_after = write_fails_after = -1;
 }
 
 static void reads(int pct, int volts)
@@ -170,6 +175,10 @@ int main(int argc, char **argv)
 
     /* A bus error on any one transfer: tried again. On all of them: said, and no loop. */
     gauge(0xF0, 3900, 71); fails = 1; gauge_wake(); assert(config == 0x00 && !warned);
+    /* The restart's own write, or the one that runs it after: the start is tried again. */
+    gauge(0xF0, 3900, 71); write_fails_after = 0; gauge_wake(); assert(config == 0x00 && writes == 2 && !warned);
+    gauge(0xF0, 3900, 71); write_fails_after = 1; gauge_wake(); assert(config == 0x00 && writes == 3 && !warned);
+    assert(order[0] == 0x30 && order[1] == 0x30 && order[2] == 0x00);
     gauge(0xF0, 3900, 71); fails = 99; gauge_wake(); assert(config == 0xF0 && warned == 1 && now_ms < 100);
 
     /* An empty battery is still one; over 100 is still computing. */
@@ -248,7 +257,8 @@ class AiPassportBattery(unittest.TestCase):
             c.write_text("\n".join([FAKE, defines, *functions, MAIN]))
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                             "-include", str(ROOT / "tests/host_compat.h"), "-I", str(ROOT / "components/muse"),
-                            "-I", str(ROOT / "tests/battery_fakes"), str(c), "-o", str(exe)], check=True)
+                            "-I", str(ROOT / "tests/battery_fakes"), *sanitizer_flags(), str(c), "-o", str(exe)],
+                           check=True)
             for run, says in (("0", "ok\n"), ("1", ""), ("2", ""), ("3", "")):
                 out = subprocess.run([str(exe), run], capture_output=True, text=True, check=False)
                 self.assertEqual((out.returncode, out.stdout), (0, says), out.stderr)
