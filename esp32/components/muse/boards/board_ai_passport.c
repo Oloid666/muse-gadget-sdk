@@ -72,7 +72,7 @@ static const char *TAG = "board";
 #define I2C_SCL GPIO_NUM_7
 #define CW2017_ADDR 0x63
 #define CW_REG_VCELL 0x02          /* 14 bits, 312.5 uV each */
-#define CW_REG_SOC 0x04            /* whole percent; over 100 while it first computes, or for good without a cell profile */
+#define CW_REG_SOC 0x04            /* whole percent; over 100 while it first computes */
 #define CW_REG_CONFIG 0x08         /* the high nibble: 0xF0 asleep, 0x30 restarting, 0x00 running */
 #define CW_CONFIG_MODE 0xF0
 #define CW_CONFIG_RESTART 0x30
@@ -81,6 +81,7 @@ static const char *TAG = "board";
 #define CW_REPORT_READINGS 5       /* its state is logged at the first voltage, or after this many without one */
 #define CW_MIN_MV 2500             /* a cell under this couldn't run the board: not measured yet */
 #define CW_EMPTY_MV 3600           /* a cell over this isn't empty: 0 % there is a gauge that hasn't worked it out */
+#define CW_SMOOTH 16               /* readings (2 s apart, 10 s while resting) the voltage is averaged over */
 
 #define I2S_MCLK GPIO_NUM_6
 #define I2S_BCLK GPIO_NUM_5
@@ -499,6 +500,9 @@ static esp_err_t gauge_config(uint8_t mode)
 }
 
 static uint8_t s_gauge_was = 0xFF;   /* CONFIG at boot; 0xFF: not read */
+static int s_profile = -1;           /* a cell profile was written: 1, or 0; -1: not read */
+static int s_volts;                  /* the averaged voltage, in mV * CW_SMOOTH; 0: none yet */
+static int s_volts_pct;              /* the percentage given for it */
 
 /* The CW2017 powers up asleep, and the stock firmware puts it to sleep before deep sleep. Asleep it answers, but
  * reads 0 mV and 0 %. A running one is left alone: a restart starts its estimate over. */
@@ -526,18 +530,55 @@ static void gauge_wake(void)
 }
 
 /* Once a boot: whether it was asleep, and what it reads now. */
-static void gauge_report(int mv, int soc)
+static void gauge_report(int mv, int soc, int shown)
 {
     static int readings;
     if (readings >= CW_REPORT_READINGS || (++readings < CW_REPORT_READINGS && mv < CW_MIN_MV)) {
         return;
     }
     readings = CW_REPORT_READINGS;
-    uint8_t now = 0xFF, flags = 0;
+    uint8_t now = 0xFF;
     (void)gauge_read(CW_REG_CONFIG, &now, 1);
-    (void)gauge_read(CW_REG_FLAGS, &flags, 1);
-    ESP_LOGI(TAG, "CW2017 config 0x%02x at boot, 0x%02x now: %d mV, %d%%, cell profile %s", s_gauge_was, now, mv, soc,
-             flags & 0x80 ? "written" : "not written");
+    ESP_LOGI(TAG, "CW2017 config 0x%02x at boot, 0x%02x now: %d mV, %d%%, cell profile %s; shown: %d%%", s_gauge_was,
+             now, mv, soc, s_profile > 0 ? "written" : s_profile ? "unknown" : "not written, so by voltage", shown);
+}
+
+/* The percentage at a cell voltage: an ordinary 4.2 V lithium cell's, not this one's own. Nearly flat in the middle, so
+ * 10 to 20 % off there is usual, and it can't tell charging, which reads high. */
+static int volts_pct(int mv)
+{
+    static const struct { uint16_t mv; uint8_t pct; } at[] = {
+        { 3270, 0 }, { 3610, 5 }, { 3690, 10 }, { 3710, 15 }, { 3730, 20 }, { 3770, 30 }, { 3800, 40 }, { 3840, 50 },
+        { 3870, 60 }, { 3950, 70 }, { 4020, 80 }, { 4110, 90 }, { 4200, 100 },
+    };
+    const int n = sizeof(at) / sizeof(at[0]);
+    if (mv <= at[0].mv) {
+        return at[0].pct;
+    }
+    for (int i = 1; i < n; i++) {
+        if (mv < at[i].mv) {
+            return at[i - 1].pct + (mv - at[i - 1].mv) * (at[i].pct - at[i - 1].pct) / (at[i].mv - at[i - 1].mv);
+        }
+    }
+    return at[n - 1].pct;
+}
+
+/* A gauge without its cell's profile gives no percentage of use: the voltage's then. Sound and the radio dip it, so
+ * it's averaged, and what's shown follows by 1 % a reading, once it's 2 % off (or at either end). */
+static int pct_by_volts(int mv)
+{
+    if (!s_volts) {
+        s_volts = mv * CW_SMOOTH;
+        return s_volts_pct = volts_pct(mv);
+    }
+    s_volts += mv - s_volts / CW_SMOOTH;
+    int pct = volts_pct(s_volts / CW_SMOOTH), off = pct - s_volts_pct;
+    if (off >= 2 || (off > 0 && pct == 100)) {
+        s_volts_pct++;
+    } else if (off <= -2 || (off < 0 && pct == 0)) {
+        s_volts_pct--;
+    }
+    return s_volts_pct;
 }
 
 /* The CW2017 keeps the cell profile the stock firmware wrote; it's never written
@@ -551,10 +592,19 @@ static esp_err_t read_power(muse_power_t *out)
     out->usb = false;
     out->charging = false;
     out->battery_mv = (int)((((v[0] & 0x3F) << 8 | v[1]) * 3125UL) / 10000);
-    /* No voltage yet, or 0 % at a voltage that says otherwise: no reading, not an empty battery. */
-    out->battery_pct = soc > 100 || out->battery_mv < CW_MIN_MV || (!soc && out->battery_mv > CW_EMPTY_MV) ? -1 : soc;
+    uint8_t flags;
+    if (s_profile < 0 && out->battery_mv >= CW_MIN_MV && gauge_read(CW_REG_FLAGS, &flags, 1) == ESP_OK) {
+        s_profile = flags >> 7;
+    }
+    if (out->battery_mv < CW_MIN_MV || s_profile < 0) {
+        out->battery_pct = -1;   /* no voltage yet: its percentage is no reading either, not an empty battery */
+    } else if (!s_profile) {
+        out->battery_pct = pct_by_volts(out->battery_mv);
+    } else {
+        out->battery_pct = soc > 100 || (!soc && out->battery_mv > CW_EMPTY_MV) ? -1 : soc;
+    }
     out->battery_pct_unknown = out->battery_pct < 0;
-    gauge_report(out->battery_mv, soc);
+    gauge_report(out->battery_mv, soc, out->battery_pct);
     return ESP_OK;
 }
 

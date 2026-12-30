@@ -11,7 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The AI Passport's fuel gauge: started when it's asleep, left alone when it runs, and 0 mV is no reading.
+"""The AI Passport's fuel gauge: started when it's asleep, left alone when it runs, 0 mV is no reading,
+and without its cell's profile the percentage comes from the voltage.
 
 The board file's own gauge functions, compiled against a CW2017 made of its registers."""
 
@@ -25,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "components/muse/boards/board_ai_passport.c"
-FUNCTIONS = ["gauge_read", "gauge_config", "gauge_wake", "gauge_report", "read_power"]
+FUNCTIONS = ["gauge_read", "gauge_config", "gauge_wake", "gauge_report", "volts_pct", "pct_by_volts", "read_power"]
 
 FAKE = r"""
 #include <assert.h>
@@ -47,7 +48,7 @@ FAKE = r"""
 static const char *TAG = "board";
 static char said[160];
 static uint8_t flags;
-static int logs, warned, now_ms, writes, fails, zero_until;
+static int logs, warned, now_ms, writes, fails, fails_after = -1, zero_until;
 static uint8_t config, soc, order[16];
 static int mv, restarted_ms = -1;
 static int token;
@@ -72,6 +73,7 @@ static esp_err_t i2c_master_transmit_receive(void *dev, const uint8_t *reg, size
 {
     assert(dev == &token && rn == 1 && timeout == 100);
     if (fails) { fails--; return ESP_FAIL; }
+    if (fails_after >= 0 && !fails_after--) return ESP_FAIL;   /* one, after that many that work */
     bool runs = (config & 0xF0) == 0 && now_ms >= zero_until;
     unsigned raw = runs ? (unsigned)(mv * 10000LL / 3125) : 0;
     if (*reg == 0x08 && n == 1) b[0] = config;
@@ -86,7 +88,8 @@ static esp_err_t i2c_master_transmit_receive(void *dev, const uint8_t *reg, size
 MAIN = r"""
 static void gauge(uint8_t c, int v, uint8_t pct)
 {
-    config = c; mv = v; soc = pct;
+    config = c; mv = v; soc = pct; flags = 0x80;
+    s_profile = -1; s_volts = s_volts_pct = 0;
     writes = warned = fails = now_ms = zero_until = 0; restarted_ms = -1;
 }
 
@@ -107,6 +110,13 @@ static void says(const char *want)
     }
 }
 
+static int shown(void)
+{
+    muse_power_t p = { .battery_pct = 55 };
+    assert(read_power(&p) == ESP_OK && p.battery_pct_unknown == (p.battery_pct < 0));
+    return p.battery_pct;
+}
+
 int main(int argc, char **argv)
 {
     /* One line a boot, so each is a run of its own. */
@@ -116,23 +126,23 @@ int main(int argc, char **argv)
         gauge(0xF0, 3900, 71); flags = 0x87; zero_until = 500;
         gauge_wake(); reads(-1, 0); assert(!logs);
         now_ms = 500; reads(71, 3900);
-        says("CW2017 config 0xf0 at boot, 0x00 now: 3900 mV, 71%, cell profile written");
+        says("CW2017 config 0xf0 at boot, 0x00 now: 3900 mV, 71%, cell profile written; shown: 71%");
         for (int i = 0; i < 9; i++) reads(71, 3900);
         assert(logs == 1);
         return 0;
     case 2:   /* running all along, and never a voltage: said on the fifth reading, then no more */
-        gauge(0x00, 0, 0); flags = 0x14;
+        gauge(0x00, 0, 0); flags = 0x14;   /* its flag is only read with a voltage */
         gauge_wake();
         for (int i = 0; i < 4; i++) reads(-1, 0);
         assert(!logs);
         for (int i = 0; i < 9; i++) reads(-1, 0);
-        says("CW2017 config 0x00 at boot, 0x00 now: 0 mV, 0%, cell profile not written");
+        says("CW2017 config 0x00 at boot, 0x00 now: 0 mV, 0%, cell profile unknown; shown: -1%");
         return 0;
-    case 3:   /* no cell profile in it: the voltage, 0 % at first, then a number that is none; never an empty battery */
-        gauge(0xF0, 4214, 0); flags = 0x14;
-        gauge_wake(); reads(-1, 4213);
-        says("CW2017 config 0xf0 at boot, 0x00 now: 4213 mV, 0%, cell profile not written");
-        soc = 254; reads(-1, 4213);
+    case 3:   /* the card's own first start: no profile, 0 % and then none from the gauge */
+        gauge(0xF0, 4213, 0); flags = 0x14;
+        gauge_wake(); reads(100, 4213);
+        says("CW2017 config 0xf0 at boot, 0x00 now: 4212 mV, 0%, cell profile not written, so by voltage; shown: 100%");
+        soc = 0xFF; mv = 4211; for (int i = 0; i < 99; i++) reads(100, 4211);
         return 0;
     default: break;
     }
@@ -164,8 +174,50 @@ int main(int argc, char **argv)
     gauge(0x00, 4200, 100); reads(100, 4200);
     gauge(0x00, 2499, 40); reads(-1, 2499);
     gauge(0x00, 2501, 1); reads(1, 2501);
-    gauge(0x00, 3600, 0); reads(0, 3600);
-    gauge(0x00, 3650, 0); reads(-1, 3650);
+    /* 0 % at a voltage an empty cell can't have: not worked out yet, so no false "Low battery". */
+    gauge(0x00, 4213, 0); reads(-1, 4213); soc = 98; reads(98, 4213);
+    gauge(0x00, 3599, 0); reads(0, 3599);
+
+    /* By voltage: only without a profile, whatever the gauge says; never under what it had to be measured at. */
+    gauge(0x00, 3950, 7); flags = 0x7F; reads(70, 3950);
+    gauge(0x00, 3950, 7); reads(7, 3950);
+    gauge(0x00, 2499, 7); flags = 0; reads(-1, 2499); mv = 3840; reads(50, 3840);
+    /* Its flag can't be read: no percentage this time, and asked again. */
+    gauge(0x00, 3840, 7); flags = 0;
+    fails_after = 2; reads(-1, 3840); reads(50, 3840);
+    /* Every voltage gives 0 to 100, never less for more. */
+    for (int v = 2400, last = 0; v < 5200; v++) { int p = volts_pct(v); assert(p >= last && p <= 100); last = p; }
+    assert(!volts_pct(3270) && volts_pct(3610) == 5 && volts_pct(3750) == 25 && volts_pct(4200) == 100 && volts_pct(4199) == 99);
+
+    /* A word said dips the voltage for 4 s: it moves by 2 or 3 %, not the 28 it would. */
+    int now;
+    gauge(0x00, 3840, 0); flags = 0; assert(shown() == 50);
+    mv = 3740; for (int i = 0; i < 2; i++) assert(shown() >= 48);
+    mv = 3840; for (int i = 0; i < 60; i++) assert((now = shown()) >= 47 && now <= 50);
+    /* Between two steps, a flicker of 2 mV shows one number. */
+    gauge(0x00, 3950, 0); flags = 0; int still = shown();
+    for (int i = 0; i < 200; i++) { mv = 3950 - (i & 1) * 2; assert(shown() == still); }
+    gauge(0x00, 3956, 0); flags = 0; still = shown();
+    for (int i = 0; i < 200; i++) { mv = 3956 + (i & 1) * 3; assert(shown() == still); }
+    /* One reading counts for a sixteenth. */
+    gauge(0x00, 3840, 0); flags = 0; shown(); mv = 3680; shown(); assert(s_volts / 16 >= 3829 && s_volts / 16 <= 3831);
+    gauge(0x00, 3950, 0); flags = 0; still = shown();
+    /* Plugged in, and out: it follows, by 1 % a reading. */
+    int was = still;
+    mv = 4150; for (int i = 0; i < 200; i++) { now = shown(); assert(now >= was && now <= was + 1); was = now; }
+    assert(now >= 92 && now <= 94);
+    mv = 4205; for (int i = 0; i < 200; i++) was = now = shown();
+    assert(now == 100);
+    mv = 3950; for (int i = 0; i < 200; i++) { now = shown(); assert(now <= was && now >= was - 1); was = now; }
+    assert(now >= 70 && now <= 72);
+    /* A whole discharge, 1 mV every 10 readings: from 100 to 0, never up. */
+    gauge(0x00, 4210, 0); flags = 0; was = shown(); assert(was == 100);
+    for (; mv > 3200; mv--) for (int i = 0; i < 10; i++) { now = shown(); assert(now <= was && now >= was - 1); was = now; }
+    assert(!now);
+    /* No reading in between: it carries on from where it was. */
+    gauge(0x00, 3840, 0); flags = 0; shown(); mv = 0; reads(-1, 0); mv = 3840; reads(50, 3840);
+    /* The gauge gives way to nothing while the bus fails: an error, no number. */
+    fails = 1; muse_power_t bad = { .battery_pct = 55 }; assert(read_power(&bad) != ESP_OK); reads(50, 3840);
 
     s_gauge = NULL;
     muse_power_t p = { 0 };
@@ -180,7 +232,7 @@ class AiPassportBattery(unittest.TestCase):
     def test_gauge(self):
         source = BOARD.read_text()
         defines = "\n".join(re.findall(r"^#define CW_\w+ .*$", source, re.M))
-        functions = re.findall(r"^static uint8_t s_gauge_was.*$", source, re.M)
+        functions = re.findall(r"^static \w+ s_(?:gauge_was|profile|volts|volts_pct)\b.*$", source, re.M)
         for name in FUNCTIONS:
             found = re.findall(rf"^static \w+ {name}\([^;]*?\)\n\{{\n.*?^\}}\n", source, re.M | re.S)
             self.assertEqual(len(found), 1, name)
