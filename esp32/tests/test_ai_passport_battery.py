@@ -130,13 +130,17 @@ int main(int argc, char **argv)
         for (int i = 0; i < 9; i++) reads(71, 3900);
         assert(logs == 1);
         return 0;
-    case 2:   /* running all along, and never a voltage: said on the fifth reading, then no more */
+    case 2:   /* running all along, and no voltage for a while: said on the fifth reading, then no more */
         gauge(0x00, 0, 0); flags = 0x14;   /* its flag is only read with a voltage */
         gauge_wake();
         for (int i = 0; i < 4; i++) reads(-1, 0);
         assert(!logs);
         for (int i = 0; i < 9; i++) reads(-1, 0);
         says("CW2017 config 0x00 at boot, 0x00 now: 0 mV, 0%, cell profile unknown; shown: -1%");
+        /* Its first voltage, however late: a percentage from then on (by voltage, with no profile), no more lines. */
+        mv = 3840;
+        for (int i = 0; i < 10; i++) reads(50, 3840);
+        assert(logs == 1);
         return 0;
     case 3:   /* the card's own first start: no profile, 0 % and then none from the gauge */
         gauge(0xF0, 4213, 0); flags = 0x14;
