@@ -450,6 +450,9 @@ esp_err_t muse_pmu_early(i2c_master_bus_handle_t bus, muse_cd_reading_t *out)
         if (battery_reading_on()) {
             vTaskDelay(pdMS_TO_TICKS(500));   /* a detection and an ADC pass before the first reading */
         }
+#if CONFIG_MUSE_PMU_EARLY_BOARD
+        muse_pmu_early_board(s_dev);   /* first attach only */
+#endif
     }
     muse_power_t p = { 0 };
     ESP_RETURN_ON_ERROR(muse_pmu_read_power(&p), TAG, "power");
