@@ -3259,7 +3259,7 @@ static void build_screen(void)
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
-    s_muse_y = s_big_y;
+    s_muse_y = s_to_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
 #if CONFIG_MUSE_TAP_TO_INTERRUPT
@@ -5114,9 +5114,21 @@ static void update_status(muse_mode_t mode, float now)
         answer = ANSWER_READ;
         shown = "";
     }
-    if (answer >= 0 || s_answer >= 0) {
+    int face_y = s_big_y;
+    bool position_face = answer >= 0 || s_answer >= 0;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175
+    /* The classic face can return one line of caption space to the idle avatar.
+     * Leave the reading view and other answer layouts in charge of their moves. */
+    if (muse_board->round && !s_home && answer < 0) {
+        if (mode == MUSE_MODE_IDLE && !shown[0] && presence != MUSE_PRESENCE_BUSY && !muse_voice_in_call()) {
+            face_y += 16;
+        }
+        position_face |= face_y != s_to_y;
+    }
+#endif
+    if (position_face) {
         const answer_layout_t *l = answer >= 0 ? &s_answers[answer] : NULL;
-        int px = l ? l->px : s_canvas_px, y = l ? l->y : s_big_y;
+        int px = l ? l->px : s_canvas_px, y = l ? l->y : face_y;
 #if CONFIG_MUSE_VOICE_SESSION
         /* Stay close to the dots, then make room as the first phrase rises.
          * Waiting and reading share ANSWER_READ, even across this move. */
