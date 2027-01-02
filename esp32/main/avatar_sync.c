@@ -408,7 +408,7 @@ static image_t *new_image(uint16_t *pixels, int w, int h, uint32_t content_epoch
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* Matte an image not published yet: its A8 mask, then the decontaminated copy it shows. The flood fill's
  * queue goes before that copy is made, so the most it holds beside the raw still is the mask and the
- * queue (7 bytes a pixel), not all three. No room: false, and it stays unmatted (matte_pending). */
+ * queue (7 bytes a pixel), not all three. Without the queue, fill in place. No room: false, and it stays unmatted (matte_pending). */
 static bool matte_image(image_t *image) {
     const uint16_t *raw = image->raw_pixels;
     int w = image->view.data.width, h = image->view.data.height;
@@ -418,7 +418,7 @@ static bool matte_image(image_t *image) {
     muse_avatar_matte_stats_t stats;
     uint8_t *alpha = muse_webp_malloc(count);
     uint32_t *queue = alpha ? muse_webp_malloc(count * sizeof(*queue)) : NULL;
-    bool masked = queue && muse_avatar_white_mask(raw, w, h, alpha, queue, count, &stats);
+    bool masked = alpha && muse_avatar_white_mask(raw, w, h, alpha, queue, queue ? count : 0, &stats);
     muse_webp_free(queue);
     uint16_t *display = masked && stats.applied ? muse_webp_malloc(count * 2) : NULL;
     if (!masked || (stats.applied && !display)) { muse_webp_free(alpha); image->matte_pending = true; return false; }
@@ -501,15 +501,16 @@ static bool begin_refresh(int64_t *next) {
     return true;
 }
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-/* Matting the still (matte_image) takes its mask and queue at once, the
- * matted copy only after the queue goes, past the reserve and workspace. A
- * retry yields only when the clip's memory makes the difference: one that
- * can't fit either way would stop the clip every minute for nothing. */
+/* Matting the still (matte_image) needs at least its mask and then the matted
+ * copy (3 bytes a pixel; the queue only when it fits beside the mask), past
+ * the reserve and workspace. A retry yields only when the clip's memory makes
+ * the difference: one that can't fit either way would stop the clip every
+ * minute for nothing, and one that fits without it needn't stop it. */
 static bool matte_yield(void) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     const image_t *image = s_image;
     size_t count = image ? (size_t)image->view.data.width * image->view.data.height : 0;
-    return count && muse_avatar_motion_frees(count * 5 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
+    return count && muse_avatar_motion_frees(count * 3 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
 #else
     return false;
 #endif
@@ -924,7 +925,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
 
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* Matte the still shown unmatted. The new image shares its raw pixels (holding it as base), so this
- * needs the mask, the queue and then the matted copy, never a second copy of the still. */
+ * needs the mask (and the queue, when it fits) and then the matted copy, never a second copy of the still. */
 static bool retry_matte(unsigned generation) {
     image_t *old = s_image;   /* only this worker publishes */
     if (!old || !old->matte_pending) return true;
