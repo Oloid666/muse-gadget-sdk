@@ -52,6 +52,7 @@ before adding a feature to one.
 | ideaspark ESP32 + 1.9" ST7789 | `esp32` | `devices/sdkconfig.ideaspark` | `tools/board.sh ideaspark` |
 | OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE | `esp32` | `devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse` | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse` |
 | Waveshare ESP32-C6-LCD-1.47 | `esp32c6` | `devices/sdkconfig.waveshare-c6-lcd-147` | `tools/board.sh waveshare-c6-lcd-147` |
+| Pocket-Dongle-S3 | `esp32s3` | `devices/sdkconfig.pocket-dongle-s3` | `tools/board.sh pocket-dongle-s3` |
 | ESP32-2432S028 Cheap Yellow Display (experimental) | `esp32` | `devices/sdkconfig.esp32-2432s028` | `tools/board.sh esp32-2432s028` |
 | ESP32-C3 with 0.42" OLED | `esp32c3` | `devices/sdkconfig.c3-oled-042` | `tools/board.sh c3-oled-042` |
 | M5Stack CoreMatrix | `esp32c61` | `devices/sdkconfig.m5stack-corematrix` | `tools/board.sh m5stack-corematrix` |
@@ -636,7 +637,7 @@ SenseCAP Watcher `MuseGadget-SCW1-XXXXXX` and the Waveshare C6 1.8
 `MuseGadget-WC6-XXXXXX` (`c6ble` too); the Waveshare S3 1.75C takes
 the Bluetooth address tail, `MuseGadget-W175-XXXXXX`. Otherwise the
 device advertises as `MuseGadget-XXXXXX` (`MuseGadget-Disp-XXXXXX` on the
-ideaspark, CYD, SenseCAP Indicator, Waveshare S3 LCD 3.5 status-screen, Waveshare S3 ePaper 1.54 and 1.54G, reTerminal E1001, E1002 and E1003, and both reTerminal Sticky overlays, `MuseGadget-ha-voice-XXXXXX` on the
+ideaspark, CYD, Pocket-Dongle-S3, SenseCAP Indicator, Waveshare S3 LCD 3.5 status-screen, Waveshare S3 ePaper 1.54 and 1.54G, reTerminal E1001, E1002 and E1003, and both reTerminal Sticky overlays, `MuseGadget-ha-voice-XXXXXX` on the
 Voice PE, `MuseGadget-respeaker-XXXXXX` on the reSpeaker Lite,
 `MuseGadget-xvf3800-XXXXXX` on the reSpeaker XVF3800,
 `MuseGadget-Oled-XXXXXX` on the ESP32-C3 OLED, which shows the status as words). Its
@@ -3659,8 +3660,10 @@ For app authoring and the guide to send Muse, see
   receive mailbox, 12 queued out-of-order segments). Window scaling needs
   PSRAM required at boot, so a C5 whose PSRAM doesn't start resets instead of
   running without it, and Wi-Fi uses 4 static TX buffers in internal RAM.
-  Other chips keep 16 KiB windows in internal RAM;
-  `cmake/validate_config.cmake` enforces both.
+  Other chips keep 16 KiB windows in internal RAM, except the
+  Pocket-Dongle-S3, whose overlay uses 64 KiB (65535) with Wi-Fi and lwIP
+  buffers in PSRAM and PSRAM required at boot;
+  `cmake/validate_config.cmake` enforces all three.
 - `sdkconfig.defaults.esp32` keeps ESP-IDF's 64 KB internal DMA reserve on
   the classic ESP32, which isn't offered `CONFIG_HOMEHUB_DMA_RESERVE_KB`.
 - `CONFIG_HOMEHUB_ERROR_REPORT` (on in `sdkconfig.defaults`) sends Muse one
@@ -4013,11 +4016,15 @@ For app authoring and the guide to send Muse, see
   without releasing the controller's memory, so it can come back; the
   default build, which releases BLE after setup, can't.
   `tests/test_ble_commands.py` runs them against a fake client.
-- On the C5 with PSRAM, `CONFIG_HOMEHUB_FAST_GCM` (default on there) wraps
+- On the C5 with PSRAM (default on there) and the Pocket-Dongle-S3 (its
+  overlay), `CONFIG_HOMEHUB_FAST_GCM` wraps
   ESP-IDF's one-shot AES-GCM with `main/fast_gcm.c` for TLS and Noise. It
   takes about 19 KB of internal RAM (8-bit GHASH tables and the PSRAM staging
   buffer; see its Kconfig help). Turn it off to compare against IDF's;
   `tests/test_ghash32.py` checks the tables and its failure handling.
+- With FreeRTOS run-time stats on a 64-bit counter (the Pocket-Dongle-S3's
+  overlay), `device.health` adds `cpu`: `time_ms` since boot, `idle_ms` for
+  each core and the session task's `session_ms`.
 - The tunnel relays broadcast and multicast UDP between the VM and the LAN,
   takes the VM's `net.forward` (`CONFIG_HOMEHUB_NET_FORWARD`, default on) and
   reports the station's address in `link.register` (`main/tunnel_relay.c`,
